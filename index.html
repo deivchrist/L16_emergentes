@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reconocimiento Facial - Sistema Local</title>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Face-API.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js/dist/face-api.min.js"></script>
+    
+    <style>
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        
+        .spinner {
+            animation: spin 1s linear infinite;
+        }
+        
+        /* Video mirror effect */
+        #video, #canvas {
+            transform: scaleX(-1);
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen p-6">
+    <div class="max-w-7xl mx-auto">
+        <!-- Header -->
+        <div class="bg-white rounded-xl shadow-sm p-6 mb-6">
+            <h1 class="text-3xl font-semibold text-gray-900 mb-2">🔒 Sistema de Reconocimiento Facial</h1>
+            <p class="text-gray-600 text-sm mb-4">Detección y reconocimiento en tiempo real - Base de datos local</p>
+            
+            <div class="flex items-center gap-3 pt-4 border-t border-gray-200">
+                <div id="status-dot" class="w-3 h-3 rounded-full bg-red-500"></div>
+                <span id="status-text" class="text-sm text-gray-600">Cargando modelos...</span>
+            </div>
+            
+            <!-- Loading Spinner -->
+            <div id="loading-spinner" class="mt-4 flex items-center justify-center py-8">
+                <div class="spinner w-8 h-8 border-4 border-blue-200 border-t-blue-600 rounded-full"></div>
+                <span class="ml-3 text-sm text-gray-600">Cargando modelos de IA...</span>
+            </div>
+            
+            <!-- Error Message -->
+            <div id="error-message" class="hidden mt-4 bg-red-50 text-red-800 p-3 rounded-lg text-sm"></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- Main Video Panel -->
+            <div class="lg:col-span-2 bg-white rounded-xl shadow-sm p-6">
+                <div class="flex justify-center mb-6">
+                    <div class="relative inline-block rounded-xl overflow-hidden shadow-lg bg-black">
+                        <video id="video" autoplay playsinline class="block max-w-full h-auto"></video>
+                        <canvas id="canvas" class="absolute top-0 left-0 w-full h-full pointer-events-none"></canvas>
+                    </div>
+                </div>
+                
+                <div class="flex gap-3 mb-6 flex-wrap">
+                    <button id="btn-register" 
+                            class="px-6 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            disabled>
+                        ➕ Registrar Rostro
+                    </button>
+                    <button id="btn-clear" 
+                            class="px-6 py-3 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            disabled>
+                        🗑️ Limpiar Base de Datos
+                    </button>
+                </div>
+                
+                <!-- Statistics -->
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div class="bg-gray-50 p-4 rounded-lg text-center border border-gray-200">
+                        <div class="text-3xl font-bold text-gray-900 mb-1" id="stat-faces">0</div>
+                        <div class="text-xs text-gray-600 uppercase tracking-wide">Rostros Detectados</div>
+                    </div>
+                    <div class="bg-gray-50 p-4 rounded-lg text-center border border-gray-200">
+                        <div class="text-3xl font-bold text-green-600 mb-1" id="stat-known">0</div>
+                        <div class="text-xs text-gray-600 uppercase tracking-wide">Conocidos</div>
+                    </div>
+                    <div class="bg-gray-50 p-4 rounded-lg text-center border border-gray-200">
+                        <div class="text-3xl font-bold text-red-600 mb-1" id="stat-unknown">0</div>
+                        <div class="text-xs text-gray-600 uppercase tracking-wide">Desconocidos</div>
+                    </div>
+                    <div class="bg-gray-50 p-4 rounded-lg text-center border border-gray-200">
+                        <div class="text-3xl font-bold text-blue-600 mb-1" id="stat-registered">0</div>
+                        <div class="text-xs text-gray-600 uppercase tracking-wide">En Base de Datos</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Sidebar - Registered Users -->
+            <div class="bg-white rounded-xl shadow-sm p-6 h-fit max-h-[calc(100vh-200px)] flex flex-col">
+                <h2 class="text-xl font-semibold text-gray-900 mb-4">📊 Usuarios Registrados</h2>
+                <div id="database-list" class="flex-1 overflow-y-auto min-h-[200px]">
+                    <div class="text-center py-12 text-gray-400">
+                        <p class="text-sm">No hay rostros registrados aún</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Estado de la aplicación
+        const state = {
+            modelsLoaded: false,
+            videoStream: null,
+            labeledFaceDescriptors: [],
+            faceMatcher: null,
+            detectionInterval: null,
+            knownFaces: [], // Para almacenar nombre y thumbnail
+            isRegistering: false // Flag para pausar detección durante registro
+        };
+
+        // Elementos del DOM
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const btnRegister = document.getElementById('btn-register');
+        const btnClear = document.getElementById('btn-clear');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+        const errorMessage = document.getElementById('error-message');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const databaseList = document.getElementById('database-list');
+
+        // Inicialización
+        async function init() {
+            try {
+                statusText.textContent = 'Cargando modelos de IA...';
+                showError('');
+                loadingSpinner.classList.remove('hidden');
+                
+                // Cargar modelos desde carpeta local ./models (RELATIVO, NO ABSOLUTO)
+                const MODEL_PATH = './models';
+                
+                console.log('Cargando modelos desde:', MODEL_PATH);
+                
+                await Promise.all([
+                    faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_PATH),
+                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_PATH),
+                    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_PATH)
+                ]);
+
+                state.modelsLoaded = true;
+                statusDot.className = 'w-3 h-3 rounded-full bg-green-500';
+                statusText.textContent = 'Modelos cargados - Listo';
+                loadingSpinner.classList.add('hidden');
+                
+                console.log('Modelos cargados exitosamente');
+                
+                // Iniciar cámara automáticamente
+                await startCamera();
+                
+                // Habilitar botones
+                btnRegister.disabled = false;
+                btnClear.disabled = false;
+                
+                // Actualizar face matcher
+                updateFaceMatcher();
+                
+                // Iniciar detección
+                startDetection();
+                
+            } catch (error) {
+                console.error('Error al inicializar:', error);
+                statusDot.className = 'w-3 h-3 rounded-full bg-red-500';
+                statusText.textContent = 'Error al cargar modelos';
+                loadingSpinner.classList.add('hidden');
+                showError(`Error: ${error.message}. Verifica que los modelos estén en la carpeta ./models. Asegúrate de que los archivos ssd_mobilenetv1_model, face_landmark_68_model y face_recognition_model estén presentes.`);
+            }
+        }
+
+        // Mostrar error
+        function showError(message) {
+            if (message) {
+                errorMessage.textContent = message;
+                errorMessage.classList.remove('hidden');
+            } else {
+                errorMessage.classList.add('hidden');
+            }
+        }
+
+        // Iniciar cámara
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { 
+                        width: 640, 
+                        height: 480,
+                        facingMode: 'user'
+                    }
+                });
+                
+                state.videoStream = stream;
+                video.srcObject = stream;
+                
+                // Esperar a que el video cargue
+                await new Promise((resolve, reject) => {
+                    video.onloadedmetadata = () => {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        resolve();
+                    };
+                    video.onerror = reject;
+                    
+                    // Timeout de seguridad
+                    setTimeout(() => {
+                        if (video.videoWidth === 0) {
+                            reject(new Error('Timeout al cargar el video'));
+                        }
+                    }, 5000);
+                });
+                
+                showError('');
+                
+            } catch (error) {
+                console.error('Error al acceder a la cámara:', error);
+                showError(`Error al acceder a la cámara: ${error.message}. Asegúrate de permitir el acceso a la cámara y recarga la página.`);
+                throw error;
+            }
+        }
+
+        // Actualizar Face Matcher
+        function updateFaceMatcher() {
+            if (state.labeledFaceDescriptors.length === 0) {
+                state.faceMatcher = null;
+                return;
+            }
+            
+            state.faceMatcher = new faceapi.FaceMatcher(state.labeledFaceDescriptors, 0.6);
+        }
+
+        // Detectar y reconocer rostros
+        async function detectFaces() {
+            // Pausar detección durante registro
+            if (state.isRegistering) return;
+            
+            if (!state.modelsLoaded || !video.readyState || video.videoWidth === 0) return;
+
+            try {
+                // Detectar rostros con landmarks y descriptores
+                const detections = await faceapi
+                    .detectAllFaces(video)
+                    .withFaceLandmarks()
+                    .withFaceDescriptors();
+
+                // Limpiar canvas
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                
+                // Actualizar estadísticas
+                updateStats(detections.length, detections);
+                
+                // Procesar cada rostro
+                detections.forEach(detection => {
+                    const descriptor = detection.descriptor;
+                    const box = detection.detection.box;
+                    
+                    let isKnown = false;
+                    let name = 'Desconocido';
+                    let confidence = 0;
+                    
+                    // Intentar reconocer si hay rostros registrados
+                    if (state.faceMatcher) {
+                        const bestMatch = state.faceMatcher.findBestMatch(descriptor);
+                        if (bestMatch.distance < 0.6) {
+                            isKnown = true;
+                            name = bestMatch.label;
+                            confidence = Math.round((1 - bestMatch.distance) * 100);
+                        }
+                    }
+                    
+                    // Dibujar bounding box (ROJO por defecto, VERDE si es conocido)
+                    drawBoundingBox(box, isKnown);
+                    
+                    // Dibujar etiqueta
+                    drawLabel(box, name, confidence, isKnown);
+                });
+                
+            } catch (error) {
+                console.error('Error en detección:', error);
+            }
+        }
+
+        // Dibujar bounding box
+        function drawBoundingBox(box, isKnown) {
+            const { x, y, width, height } = box;
+            
+            // Por defecto ROJO, VERDE si es conocido
+            ctx.strokeStyle = isKnown ? '#10b981' : '#ef4444';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(x, y, width, height);
+        }
+
+        // Dibujar etiqueta
+        function drawLabel(box, name, confidence, isKnown) {
+            const { x, y, width } = box;
+            const labelY = y - 10;
+            
+            let labelText = name;
+            if (isKnown && confidence > 0) {
+                labelText = `${name} (${confidence}%)`;
+            }
+            
+            // Medir texto
+            ctx.font = 'bold 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            const textWidth = ctx.measureText(labelText).width;
+            const padding = 12;
+            
+            // Fondo de etiqueta (ROJO por defecto, VERDE si es conocido)
+            ctx.fillStyle = isKnown ? '#10b981' : '#ef4444';
+            ctx.fillRect(
+                x - 2, 
+                labelY - 26, 
+                textWidth + padding, 
+                24
+            );
+            
+            // Texto
+            ctx.fillStyle = 'white';
+            ctx.fillText(labelText, x + 4, labelY - 8);
+        }
+
+        // Registrar nuevo rostro
+        async function registerFace() {
+            if (!state.modelsLoaded) {
+                alert('Los modelos aún no están cargados. Por favor espera.');
+                return;
+            }
+
+            try {
+                // Pausar detección brevemente
+                state.isRegistering = true;
+                
+                // Pequeña pausa para estabilizar
+                await new Promise(resolve => setTimeout(resolve, 200));
+                
+                // Detectar el rostro actual
+                const detections = await faceapi
+                    .detectAllFaces(video)
+                    .withFaceLandmarks()
+                    .withFaceDescriptors();
+
+                if (detections.length === 0) {
+                    alert('No se detectó ningún rostro. Por favor, colócate frente a la cámara.');
+                    state.isRegistering = false;
+                    return;
+                }
+
+                if (detections.length > 1) {
+                    alert('Se detectaron múltiples rostros. Por favor, asegúrate de que solo aparezca una persona.');
+                    state.isRegistering = false;
+                    return;
+                }
+
+                const detection = detections[0];
+                const descriptor = detection.descriptor;
+
+                // Pedir nombre
+                const name = prompt('Ingresa el nombre de la persona:', '');
+                
+                if (!name || name.trim() === '') {
+                    alert('El nombre no puede estar vacío.');
+                    state.isRegistering = false;
+                    return;
+                }
+
+                const trimmedName = name.trim();
+
+                // Crear miniatura
+                const thumbnail = createThumbnail(detection);
+
+                // Crear LabeledFaceDescriptor
+                const labeledDescriptor = new faceapi.LabeledFaceDescriptors(trimmedName, [descriptor]);
+                
+                // Agregar a la lista
+                state.labeledFaceDescriptors.push(labeledDescriptor);
+                
+                // Guardar información adicional (nombre y thumbnail)
+                state.knownFaces.push({
+                    name: trimmedName,
+                    thumbnail: thumbnail
+                });
+
+                // Actualizar face matcher
+                updateFaceMatcher();
+
+                // Actualizar UI
+                updateDatabaseUI();
+                
+                console.log(`Rostro registrado: ${trimmedName}`);
+                
+                // Reanudar detección
+                state.isRegistering = false;
+                
+            } catch (error) {
+                console.error('Error al registrar rostro:', error);
+                alert('Error al registrar el rostro. Por favor intenta de nuevo.');
+                state.isRegistering = false;
+            }
+        }
+
+        // Crear miniatura del rostro
+        function createThumbnail(detection) {
+            const box = detection.detection.box;
+            
+            // Crear canvas temporal
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCanvas.width = 64;
+            tempCanvas.height = 64;
+            
+            // Extraer región del rostro
+            const sourceCanvas = document.createElement('canvas');
+            const sourceCtx = sourceCanvas.getContext('2d');
+            sourceCanvas.width = video.videoWidth;
+            sourceCanvas.height = video.videoHeight;
+            sourceCtx.drawImage(video, 0, 0);
+            
+            // Recortar y redimensionar
+            tempCtx.drawImage(
+                sourceCanvas,
+                Math.max(0, box.x),
+                Math.max(0, box.y),
+                box.width,
+                box.height,
+                0,
+                0,
+                64,
+                64
+            );
+            
+            return tempCanvas.toDataURL();
+        }
+
+        // Actualizar UI de base de datos
+        function updateDatabaseUI() {
+            const count = state.knownFaces.length;
+            document.getElementById('stat-registered').textContent = count;
+            
+            if (count === 0) {
+                databaseList.innerHTML = '<div class="text-center py-12 text-gray-400"><p class="text-sm">No hay rostros registrados aún</p></div>';
+                return;
+            }
+
+            databaseList.innerHTML = state.knownFaces.map((face, index) => `
+                <div class="flex items-center gap-3 p-3 border border-gray-200 rounded-lg mb-3 bg-gray-50 hover:bg-gray-100 transition-colors">
+                    <img src="${face.thumbnail}" alt="${face.name}" class="w-16 h-16 rounded-lg object-cover border-2 border-gray-200 flex-shrink-0">
+                    <div class="flex-1 min-w-0">
+                        <div class="font-semibold text-gray-900 text-sm mb-1 break-words">${face.name}</div>
+                        <div class="text-xs text-gray-500">ID #${index + 1}</div>
+                    </div>
+                    <button onclick="deleteFace(${index})" 
+                            class="text-red-600 text-2xl hover:bg-red-50 p-2 rounded transition-colors flex-shrink-0"
+                            title="Eliminar">×</button>
+                </div>
+            `).join('');
+        }
+
+        // Eliminar rostro (global para onclick)
+        window.deleteFace = function(index) {
+            const faceName = state.knownFaces[index].name;
+            if (confirm(`¿Eliminar el rostro de "${faceName}" de la base de datos?`)) {
+                // Eliminar de ambos arrays
+                state.labeledFaceDescriptors.splice(index, 1);
+                state.knownFaces.splice(index, 1);
+                
+                // Actualizar face matcher
+                updateFaceMatcher();
+                
+                // Actualizar UI
+                updateDatabaseUI();
+            }
+        };
+
+        // Limpiar todos los registros
+        function clearAllFaces() {
+            if (state.knownFaces.length === 0) {
+                alert('La base de datos está vacía.');
+                return;
+            }
+
+            if (confirm(`¿Estás seguro de eliminar todos los ${state.knownFaces.length} rostros de la base de datos?`)) {
+                state.labeledFaceDescriptors = [];
+                state.knownFaces = [];
+                updateFaceMatcher();
+                updateDatabaseUI();
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+        }
+
+        // Actualizar estadísticas
+        function updateStats(totalFaces, detections) {
+            document.getElementById('stat-faces').textContent = totalFaces;
+            document.getElementById('stat-registered').textContent = state.knownFaces.length;
+            
+            let knownCount = 0;
+            let unknownCount = 0;
+            
+            if (detections && state.faceMatcher) {
+                detections.forEach(detection => {
+                    const bestMatch = state.faceMatcher.findBestMatch(detection.descriptor);
+                    if (bestMatch.distance < 0.6) {
+                        knownCount++;
+                    } else {
+                        unknownCount++;
+                    }
+                });
+            } else if (detections) {
+                unknownCount = detections.length;
+            }
+            
+            document.getElementById('stat-known').textContent = knownCount;
+            document.getElementById('stat-unknown').textContent = unknownCount;
+        }
+
+        // Iniciar detección en bucle
+        function startDetection() {
+            if (state.detectionInterval) {
+                clearInterval(state.detectionInterval);
+            }
+            
+            state.detectionInterval = setInterval(() => {
+                detectFaces();
+            }, 100);
+        }
+
+        // Event Listeners
+        btnRegister.addEventListener('click', registerFace);
+        btnClear.addEventListener('click', clearAllFaces);
+
+        // Limpiar al cerrar
+        window.addEventListener('beforeunload', () => {
+            if (state.videoStream) {
+                state.videoStream.getTracks().forEach(track => track.stop());
+            }
+            if (state.detectionInterval) {
+                clearInterval(state.detectionInterval);
+            }
+        });
+
+        // Inicializar cuando cargue la página
+        window.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
